@@ -1,0 +1,176 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Create minimal Android project
+        run: |
+          mkdir -p app/src/main/java/com/example/radar
+          cat << 'EOF' > settings.gradle.kts
+          rootProject.name = "WifiRadar"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+            id("com.android.application") version "8.5.2" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+            id("com.android.application")
+            id("org.jetbrains.kotlin.android")
+          }
+          android {
+            namespace = "com.example.radar"
+            compileSdk = 34
+            defaultConfig {
+              applicationId = "com.example.radar"
+              minSdk = 24
+              targetSdk = 34
+              versionCode = 1
+              versionName = "1.0"
+            }
+            buildTypes {
+              release { isMinifyEnabled = false }
+            }
+            compileOptions {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+            }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+            implementation("androidx.core:core-ktx:1.13.1")
+            implementation("androidx.appcompat:appcompat:1.7.0")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+            <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+            <uses-permission android:name="android.permission.CAMERA" />
+            <application android:label="Wifi Radar" android:theme="@style/Theme.AppCompat.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/radar/MainActivity.kt
+          package com.example.radar
+
+          import android.Manifest
+          import android.content.Context
+          import android.graphics.Color
+          import android.media.AudioManager
+          import android.media.ToneGenerator
+          import android.net.wifi.WifiManager
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.ActivityCompat
+          import kotlin.math.pow
+
+          class MainActivity : AppCompatActivity() {
+            private val handler = Handler(Looper.getMainLooper())
+            private lateinit var tv: TextView
+            private var tone: ToneGenerator? = null
+
+            override fun onCreate(savedInstanceState: Bundle?) {
+              super.onCreate(savedInstanceState)
+              tv = TextView(this).apply {
+                setBackgroundColor(Color.BLACK)
+                setTextColor(Color.parseColor("#00FF66"))
+                textSize = 22f
+                setPadding(40, 120, 40, 40)
+                text = "Radar baslatiliyor..."
+              }
+              setContentView(tv)
+
+              ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.CAMERA),
+                1
+              )
+
+              tone = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
+              startLoop()
+            }
+
+            private fun startLoop() {
+              handler.post(object : Runnable {
+                override fun run() {
+                  val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                  @Suppress("DEPRECATION")
+                  val rssi = wm.connectionInfo.rssi
+                  val txPower = -45.0
+                  val n = 2.5
+                  val meters = if (rssi < 0) 10.0.pow((txPower - rssi) / (10.0 * n)) else -1.0
+
+                  tv.text = if (rssi < 0) {
+                    "BAGLI AG RSSI: $rssi dBm\nTAHMINI MESAFE: ${"%.1f".format(meters)} m"
+                  } else {
+                    "Wi-Fi agina bagli degilsin"
+                  }
+
+                  if (rssi in -90..-30) {
+                    tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
+                  }
+
+                  val delay = when {
+                    rssi > -50 -> 200L
+                    rssi > -65 -> 500L
+                    rssi > -75 -> 900L
+                    else -> 1500L
+                  }
+                  handler.postDelayed(this, delay)
+                }
+              })
+            }
+
+            override fun onDestroy() {
+              super.onDestroy()
+              handler.removeCallbacksAndMessages(null)
+              tone?.release()
+            }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug || ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: wifi-radar-apk
+          path: "**/*.apk"
